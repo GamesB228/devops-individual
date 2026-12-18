@@ -1,6 +1,6 @@
 describe('Каталог товарів', () => {
   beforeEach(() => {
-    cy.intercept('GET', '/api/products/*').as('products');
+    cy.intercept({ method: 'GET', pathname: '/api/products/' }).as('products');
     cy.visit('/');
     cy.wait('@products');
   });
