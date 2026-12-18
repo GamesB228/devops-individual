@@ -1,0 +1,131 @@
+---
+- name: Monitoring stack — Prometheus, exporters, Grafana
+  hosts: shop
+  gather_facts: false
+  vars:
+    secrets: "{{ lookup('community.hashi_vault.vault_kv2_get', vault_secret_path,
+                engine_mount_point='secret', url=vault_addr, token=vault_token).secret }}"
+  tasks:
+    - name: Create monitoring directories
+      ansible.builtin.file:
+        path: "{{ monitoring_dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - prometheus
+        - grafana/provisioning/datasources
+        - grafana/provisioning/dashboards
+        - grafana/dashboards
+
+    - name: Render Prometheus config from template
+      ansible.builtin.template:
+        src: "{{ ansible_root }}/templates/prometheus.yml.j2"
+        dest: "{{ monitoring_dir }}/prometheus/prometheus.yml"
+        mode: "0644"
+      notify: Restart prometheus
+
+    - name: Provision Grafana datasource and dashboard provider
+      ansible.builtin.template:
+        src: "{{ ansible_root }}/templates/grafana/{{ item }}.j2"
+        dest: "{{ monitoring_dir }}/grafana/provisioning/{{ item }}"
+        mode: "0644"
+      loop:
+        - datasources/prometheus.yml
+        - dashboards/provider.yml
+      notify: Restart grafana
+
+    - name: Copy Grafana dashboard
+      ansible.builtin.copy:
+        src: "{{ ansible_root }}/files/grafana/shop-dashboard.json"
+        dest: "{{ monitoring_dir }}/grafana/dashboards/shop-dashboard.json"
+        mode: "0644"
+      notify: Restart grafana
+
+    - name: Run node-exporter (host metrics)
+      community.docker.docker_container:
+        name: node-exporter
+        image: "{{ node_exporter_image }}"
+        command: --path.rootfs=/host
+        volumes: ["/:/host:ro"]
+        networks:
+          - name: "{{ docker_network }}"
+        restart_policy: unless-stopped
+
+    - name: Run postgres-exporter (DB password from Vault)
+      community.docker.docker_container:
+        name: postgres-exporter
+        image: "{{ postgres_exporter_image }}"
+        env:
+          DATA_SOURCE_NAME: "postgresql://{{ db_user }}:{{ secrets.db_password }}@db:5432/{{ db_name }}?sslmode=disable"
+        networks:
+          - name: "{{ docker_network }}"
+        restart_policy: unless-stopped
+      no_log: true
+
+    - name: Run Prometheus
+      community.docker.docker_container:
+        name: prometheus
+        image: "{{ prometheus_image }}"
+        ports: ["{{ prometheus_port }}:9090"]
+        volumes:
+          - "{{ monitoring_dir }}/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+        networks:
+          - name: "{{ docker_network }}"
+        restart_policy: unless-stopped
+
+    - name: Run Grafana (admin password from Vault)
+      community.docker.docker_container:
+        name: grafana
+        image: "{{ grafana_image }}"
+        ports: ["{{ grafana_port }}:3000"]
+        env:
+          GF_SECURITY_ADMIN_PASSWORD: "{{ secrets.grafana_admin_password }}"
+          GF_USERS_ALLOW_SIGN_UP: "false"
+        volumes:
+          - "{{ monitoring_dir }}/grafana/provisioning:/etc/grafana/provisioning:ro"
+          - "{{ monitoring_dir }}/grafana/dashboards:/var/lib/grafana/dashboards:ro"
+        networks:
+          - name: "{{ docker_network }}"
+        restart_policy: unless-stopped
+      no_log: true
+
+    - name: Flush handlers before checks
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait until all Prometheus targets are UP
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ prometheus_port }}/api/v1/targets"
+        return_content: true
+      register: targets
+      until: >-
+        targets.status == 200 and
+        (targets.json.data.activeTargets | length) == (scrape_targets | length) and
+        (targets.json.data.activeTargets | selectattr('health', 'equalto', 'up') | list | length)
+        == (scrape_targets | length)
+      retries: 30
+      delay: 5
+
+    - name: Show targets state
+      ansible.builtin.debug:
+        msg: "{{ targets.json.data.activeTargets | map(attribute='labels.job') | zip(targets.json.data.activeTargets | map(attribute='health')) | list }}"
+
+    - name: Wait for Grafana
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ grafana_port }}/api/health"
+      register: grafana_health
+      until: grafana_health.status == 200
+      retries: 30
+      delay: 3
+
+  handlers:
+    - name: Restart prometheus
+      community.docker.docker_container:
+        name: prometheus
+        state: started
+        restart: true
+
+    - name: Restart grafana
+      community.docker.docker_container:
+        name: grafana
+        state: started
+        restart: true

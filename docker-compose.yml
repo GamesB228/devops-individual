@@ -1,10 +1,11 @@
+# Локальний запуск стеку розробником (Етап 2). Production-розгортання — ansible/site.yml (Етап 5).
 services:
   db:
     image: postgres:15-alpine
     environment:
       POSTGRES_DB: shop
       POSTGRES_USER: shop_user
-      POSTGRES_PASSWORD: shop_password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-shop_password}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -16,11 +17,12 @@ services:
   backend:
     build: ./backend
     environment:
-      DJANGO_SETTINGS_MODULE: shop.settings
       DB_HOST: db
       DB_NAME: shop
       DB_USER: shop_user
-      DB_PASSWORD: shop_password
+      DB_PASSWORD: ${DB_PASSWORD:-shop_password}
+      DJANGO_SUPERUSER_USERNAME: admin
+      DJANGO_SUPERUSER_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
     ports:
       - "8000:8000"
     depends_on:

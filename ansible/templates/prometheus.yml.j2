@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+global:
+  scrape_interval: {{ scrape_interval }}
+  evaluation_interval: {{ scrape_interval }}
+
+scrape_configs:
+{% for t in scrape_targets %}
+  - job_name: {{ t.job }}
+    static_configs:
+      - targets: ["{{ t.target }}"]
+{% endfor %}

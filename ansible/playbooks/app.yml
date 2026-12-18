@@ -1,0 +1,106 @@
+---
+- name: Deploy electronics shop (PostgreSQL + Django + Angular)
+  hosts: shop
+  gather_facts: false
+  vars:
+    secrets: "{{ lookup('community.hashi_vault.vault_kv2_get', vault_secret_path,
+                engine_mount_point='secret', url=vault_addr, token=vault_token).secret }}"
+  tasks:
+    - name: Build backend image
+      community.docker.docker_image:
+        name: "{{ backend_image }}"
+        tag: "{{ image_tag }}"
+        source: build
+        build:
+          path: "{{ project_root }}/backend"
+        force_source: true
+
+    - name: Build frontend image
+      community.docker.docker_image:
+        name: "{{ frontend_image }}"
+        tag: "{{ image_tag }}"
+        source: build
+        build:
+          path: "{{ project_root }}/frontend"
+        force_source: true
+
+    - name: Run PostgreSQL (password from Vault)
+      community.docker.docker_container:
+        name: shop-db
+        image: "{{ postgres_image }}"
+        env:
+          POSTGRES_DB: "{{ db_name }}"
+          POSTGRES_USER: "{{ db_user }}"
+          POSTGRES_PASSWORD: "{{ secrets.db_password }}"
+        volumes: ["shop-pgdata:/var/lib/postgresql/data"]
+        networks:
+          - name: "{{ docker_network }}"
+            aliases: [db]
+        healthcheck:
+          test: ["CMD-SHELL", "pg_isready -U {{ db_user }} -d {{ db_name }}"]
+          interval: 5s
+          retries: 10
+        restart_policy: unless-stopped
+      no_log: true
+
+    - name: Wait for PostgreSQL to accept connections
+      community.docker.docker_container_exec:
+        container: shop-db
+        command: pg_isready -U {{ db_user }} -d {{ db_name }}
+      register: pg_ready
+      until: pg_ready.rc == 0
+      retries: 20
+      delay: 2
+      changed_when: false
+
+    - name: Sync DB user password with Vault (supports secret rotation)
+      community.docker.docker_container_exec:
+        container: shop-db
+        command: >-
+          psql -U {{ db_user }} -d {{ db_name }} -c
+          "ALTER USER {{ db_user }} WITH PASSWORD '{{ secrets.db_password }}';"
+      changed_when: false
+      no_log: true
+
+    - name: Run Django backend (secrets from Vault)
+      community.docker.docker_container:
+        name: shop-backend
+        image: "{{ backend_image }}:{{ image_tag }}"
+        env:
+          DB_HOST: db
+          DB_NAME: "{{ db_name }}"
+          DB_USER: "{{ db_user }}"
+          DB_PASSWORD: "{{ secrets.db_password }}"
+          DJANGO_SECRET_KEY: "{{ secrets.django_secret_key }}"
+          DJANGO_DEBUG: "0"
+          DJANGO_ALLOWED_HOSTS: "*"
+          DJANGO_CSRF_TRUSTED_ORIGINS: "http://localhost:{{ frontend_port }}"
+          DJANGO_SUPERUSER_USERNAME: "{{ django_admin_user }}"
+          DJANGO_SUPERUSER_PASSWORD: "{{ secrets.django_admin_password }}"
+        networks:
+          - name: "{{ docker_network }}"
+            aliases: [backend]
+        restart_policy: unless-stopped
+      no_log: true
+
+    - name: Run Angular frontend (nginx)
+      community.docker.docker_container:
+        name: shop-frontend
+        image: "{{ frontend_image }}:{{ image_tag }}"
+        ports: ["{{ frontend_port }}:80"]
+        networks:
+          - name: "{{ docker_network }}"
+        restart_policy: unless-stopped
+
+    - name: Smoke test — API health through frontend
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ frontend_port }}/api/health/"
+        return_content: true
+      register: health
+      until: health.status == 200 and health.json.db == 'ok'
+      retries: 30
+      delay: 3
+
+    - name: Show result
+      ansible.builtin.debug:
+        msg: "Магазин доступний: http://localhost:{{ frontend_port }} (API: {{ health.json }})"

@@ -1,0 +1,39 @@
+---
+ansible_root: "{{ inventory_dir | dirname }}"
+project_root: "{{ inventory_dir | dirname | dirname }}"
+docker_network: shop-net
+
+# HashiCorp Vault
+vault_image: hashicorp/vault:1.19
+vault_addr: "http://127.0.0.1:8200"
+vault_token: "{{ lookup('ansible.builtin.env', 'VAULT_TOKEN') }}"
+vault_secret_path: shop/production
+
+# Застосунок
+backend_image: shop-backend
+frontend_image: shop-frontend
+image_tag: "{{ lookup('ansible.builtin.env', 'IMAGE_TAG') | default('latest', true) }}"
+postgres_image: postgres:15-alpine
+db_name: shop
+db_user: shop_user
+frontend_port: 8080
+django_admin_user: admin
+
+# Моніторинг
+monitoring_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/shop-monitoring"
+prometheus_image: prom/prometheus:v3.5.0
+grafana_image: grafana/grafana:11.6.0
+node_exporter_image: prom/node-exporter:v1.9.1
+postgres_exporter_image: prometheuscommunity/postgres-exporter:v0.17.1
+prometheus_port: 9090
+grafana_port: 3000
+scrape_interval: 15s
+scrape_targets:
+  - job: prometheus
+    target: localhost:9090
+  - job: django-backend
+    target: backend:8000
+  - job: node
+    target: node-exporter:9100
+  - job: postgres
+    target: postgres-exporter:9187

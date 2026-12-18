@@ -1,0 +1,60 @@
+---
+- name: HashiCorp Vault — секрет-менеджер для паролів БД
+  hosts: shop
+  gather_facts: false
+  tasks:
+    - name: Check that VAULT_TOKEN is provided
+      ansible.builtin.assert:
+        that: vault_token | length > 0
+        fail_msg: "Задайте змінну середовища VAULT_TOKEN (export VAULT_TOKEN=...)"
+        quiet: true
+
+    - name: Create Docker network for the shop
+      community.docker.docker_network:
+        name: "{{ docker_network }}"
+
+    - name: Run Vault server (dev mode, KV v2 at secret/)
+      community.docker.docker_container:
+        name: vault
+        image: "{{ vault_image }}"
+        command: server -dev
+        capabilities: [IPC_LOCK]
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: "{{ vault_token }}"
+          VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+        ports: ["8200:8200"]
+        networks:
+          - name: "{{ docker_network }}"
+        restart_policy: unless-stopped
+
+    - name: Wait until Vault is unsealed and ready
+      ansible.builtin.uri:
+        url: "{{ vault_addr }}/v1/sys/health"
+      register: vault_health
+      until: vault_health.status == 200
+      retries: 20
+      delay: 2
+
+    - name: Check whether production secrets already exist
+      ansible.builtin.uri:
+        url: "{{ vault_addr }}/v1/secret/data/{{ vault_secret_path }}"
+        headers: { X-Vault-Token: "{{ vault_token }}" }
+        status_code: [200, 404]
+      register: existing_secret
+
+    - name: Generate and store secrets in Vault (only first time)
+      ansible.builtin.uri:
+        url: "{{ vault_addr }}/v1/secret/data/{{ vault_secret_path }}"
+        method: POST
+        headers: { X-Vault-Token: "{{ vault_token }}" }
+        body_format: json
+        body:
+          data:
+            db_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
+            django_secret_key: "{{ lookup('ansible.builtin.password', '/dev/null', length=50, chars=['ascii_letters', 'digits']) }}"
+            django_admin_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=16, chars=['ascii_letters', 'digits']) }}"
+            grafana_admin_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=16, chars=['ascii_letters', 'digits']) }}"
+        status_code: [200, 204]
+      when: existing_secret.status == 404
+      changed_when: true
+      no_log: true

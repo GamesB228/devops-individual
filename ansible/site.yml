@@ -1,0 +1,8 @@
+---
+# Повне розгортання production: секрети -> застосунок -> моніторинг
+- name: Secrets (HashiCorp Vault)
+  import_playbook: playbooks/vault.yml
+- name: Application (PostgreSQL + Django + Angular)
+  import_playbook: playbooks/app.yml
+- name: Monitoring (Prometheus + Grafana)
+  import_playbook: playbooks/monitoring.yml
