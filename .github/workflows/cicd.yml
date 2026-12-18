@@ -97,7 +97,7 @@ jobs:
           exit 1
       - name: Cypress (UI)
         working-directory: frontend
-        run: npx cypress run --browser chrome --config baseUrl=http://127.0.0.1:4200
+        run: npx cypress run --config baseUrl=http://127.0.0.1:4200
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
