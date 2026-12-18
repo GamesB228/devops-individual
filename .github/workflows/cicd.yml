@@ -82,15 +82,22 @@ jobs:
           npm ci
           npx tsc -p tsconfig.app.json --noEmit
           npm run build
+      - name: Start Angular dev server (proxy /api -> Django)
+        working-directory: frontend
+        run: nohup npm start -- --host 127.0.0.1 --port 4200 > ../angular.log 2>&1 &
+      - name: Wait for Angular and Django
+        run: |
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:4200 > /dev/null && curl -sf http://127.0.0.1:4200/api/health/ > /dev/null; then
+              echo "Servers are up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "--- angular.log ---"; cat angular.log; echo "--- django.log ---"; cat django.log
+          exit 1
       - name: Cypress (UI)
-        uses: cypress-io/github-action@v6
-        with:
-          working-directory: frontend
-          install: false
-          start: npm start
-          wait-on: 'http://localhost:4200, http://localhost:8000/api/health/'
-          wait-on-timeout: 180
-          browser: chrome
+        working-directory: frontend
+        run: npx cypress run --browser chrome --config baseUrl=http://127.0.0.1:4200
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
